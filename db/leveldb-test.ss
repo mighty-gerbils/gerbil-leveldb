@@ -2,22 +2,23 @@
 ;;; (C) vyzo at hackzen.org
 ;;; :std/db/leveldb unit-test
 (import :std/test
-        :std/os/temporaries
-        :std/values
+        :std/error
+        :std/io/tempfile
         :std/iter
-        :std/sort
         :clan/db/leveldb)
 
 (export leveldb-test test-setup! test-cleanup!)
 
 (def db #f)
+(def db-path #f)
 (def (test-setup!)
-  (let (tmp (make-temporary-file-name "test.db"))
-    (set! db (leveldb-open tmp))))
+  (set! db-path (make-temporary-file-name "test.db"))
+  (set! db (leveldb-open db-path)))
 (def (test-cleanup!)
   (when db
     (leveldb-close db)
-    (set! db #f)))
+    (set! db #f)
+    (leveldb-destroy-db db-path)))
 
 (def leveldb-test
   (test-suite "test :std/db/leveldb library"
@@ -54,6 +55,28 @@
       (check (leveldb-iterator-valid? itor) => #f)
       (leveldb-iterator-close itor))
 
+    (test-case "range compares the first actual key with the limit"
+      (leveldb-put db "gap-z" "last")
+      (check (for/collect (k (in-leveldb-keys db "gap-a" "gap-z")) k) => [])
+      (leveldb-delete db "gap-z")
+      (check (for/collect (kv (in-leveldb db #f #u8())) kv) => [])
+      (def scan (in-leveldb db))
+      (leveldb-iterator-close scan)
+      (check (for/collect (kv scan) kv) => []))
+
+    (test-case "native cursor lifetime and position"
+      (def cursor (leveldb-iterator db))
+      (check-exception (leveldb-close db) context-error?)
+      (check-exception (leveldb-iterator-key cursor) context-error?)
+      (check-exception (leveldb-iterator-prev cursor) context-error?)
+      (leveldb-iterator-close cursor)
+      (leveldb-iterator-close cursor))
+
+    (test-case "binary keys and empty values"
+      (leveldb-put db #u8(0 255) #u8())
+      (check (leveldb-get db #u8(0 255)) => #u8())
+      (leveldb-delete db #u8(0 255)))
+
     (test-case "test version"
       (defvalues (major minor) (leveldb-version))
       (check (fixnum? major) => #t)
@@ -74,13 +97,31 @@
       (def snap-opts (leveldb-read-options snapshot: snap))
       (check (bytes->string (leveldb-get db "snap-key" snap-opts)) => "original-value")
       ;; Release snapshot
+      (check-exception (leveldb-close db) context-error?)
       (leveldb-snapshot-release db snap)
+      (check-exception (leveldb-get db "snap-key" snap-opts) context-error?)
       ;; Clean up
       (leveldb-delete db "snap-key"))
 
+    (test-case "snapshot options belong to their database"
+      (call-with-temporary-file-name "leveldb-other"
+        (lambda (path)
+          (def other (leveldb-open path))
+          (def snap (leveldb-snapshot db))
+          (def opts (leveldb-read-options snapshot: snap))
+          (try
+            (check-exception (leveldb-get other "abc" opts) context-error?)
+            (check-exception (leveldb-key? other "abc" opts) context-error?)
+            (check-exception (leveldb-iterator other opts) context-error?)
+            (check-exception (leveldb-snapshot-release other snap) context-error?)
+            (finally
+              (leveldb-snapshot-release db snap)
+              (leveldb-close other)
+              (leveldb-destroy-db path))))))
+
     (test-case "test property"
       (def stats (leveldb-property db "leveldb.stats"))
-      (check (not (not stats)) => #t)  ;; stats is truthy
+      (check (string? stats) => #t)  ;; stats is truthy
       ;; Invalid property should return #f
       (check (leveldb-property db "invalid.property") => #f))
 
@@ -120,7 +161,7 @@
       (def env (leveldb-default-env))
       (check (not (not env)) => #t)  ;; env is truthy
       (def test-dir (leveldb-env-test-directory env))
-      (check (not (not test-dir)) => #t))  ;; test-dir is truthy
+      (check (string? test-dir) => #t))  ;; test-dir is truthy
 
     (test-case "test options with env"
       (def env (leveldb-default-env))
@@ -235,7 +276,7 @@
       (leveldb-put db "iter-c" "val-c")
       ;; Iterate over the range we inserted
       (def all-pairs '())
-      (for ((values k v) (in-leveldb db "iter-a" "iter-d"))
+      (for ((cons k v) (in-leveldb db "iter-a" "iter-d"))
         (set! all-pairs (cons (cons (bytes->string k) (bytes->string v)) all-pairs)))
       (check (length all-pairs) => 3)
       (check (assoc "iter-b" (reverse all-pairs)) => '("iter-b" . "val-b"))
@@ -252,14 +293,14 @@
       (leveldb-put db "range-d" "val-d")
       ;; Iterate from "range-b" to "range-d" (exclusive upper bound)
       (def range-keys '())
-      (for ((values k v) (in-leveldb db "range-b" "range-d"))
+      (for ((cons k v) (in-leveldb db "range-b" "range-d"))
         (set! range-keys (cons (bytes->string k) range-keys)))
-      (check (sort range-keys string<?) => '("range-b" "range-c"))
+      (check (list-sort string<? range-keys) => '("range-b" "range-c"))
       ;; Iterate with only start (no limit) — use "range-d~" as implicit end
       (def from-c '())
-      (for ((values k v) (in-leveldb db "range-c" "range-e"))
+      (for ((cons k v) (in-leveldb db "range-c" "range-e"))
         (set! from-c (cons (bytes->string k) from-c)))
-      (check (sort from-c string<?) => '("range-c" "range-d"))
+      (check (list-sort string<? from-c) => '("range-c" "range-d"))
       ;; Clean up
       (leveldb-delete db "range-a")
       (leveldb-delete db "range-b")
@@ -271,7 +312,7 @@
       (leveldb-put db "inv-a" "val-a")
       (leveldb-put db "inv-b" "val-b")
       (def count 0)
-      (for ((values k v) (in-leveldb db "inv-z" "inv-a"))
+      (for ((cons k v) (in-leveldb db "inv-z" "inv-a"))
         (set! count (+ count 1)))
       (check count => 0)
       ;; Clean up
@@ -286,7 +327,7 @@
       (def keys '())
       (for (k (in-leveldb-keys db "konly-a" "konly-d"))
         (set! keys (cons (bytes->string k) keys)))
-      (check (sort keys string<?) => '("konly-a" "konly-b" "konly-c"))
+      (check (list-sort string<? keys) => '("konly-a" "konly-b" "konly-c"))
       ;; Clean up
       (leveldb-delete db "konly-a")
       (leveldb-delete db "konly-b")

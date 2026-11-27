@@ -33,7 +33,7 @@ typedef struct leveldb_slice {
  int own;
 } leveldb_slice_t;
 
-static ___SCMOBJ ffi_free (void *ptr);
+static ___SCMOBJ ffi_free_leveldb_string (void *ptr);
 static ___SCMOBJ ffi_free_leveldb_errptr (void *ptr);
 static ___SCMOBJ ffi_free_leveldb_slice (void *ptr);
 static ___SCMOBJ ffi_free_leveldb_writebatch (void *ptr);
@@ -64,18 +64,10 @@ END-C
     `(define ,id
        (c-lambda ,args ,ret ,name))))
 
-(define-macro (define-guard guard defn)
-  (if (eval `(cond-expand (,guard #t) (else #f)))
-    '(begin)
-    (begin
-      (eval `(define-cond-expand-feature ,guard))
-      defn)))
-
-(define-guard ffi-have-char*
-  (c-define-type char*
-    (pointer char (char*) "ffi_free")))
+(c-define-type leveldb_string
+  (pointer char (leveldb_string) "ffi_free_leveldb_string"))
 (c-define-type leveldb_errptr
-  (pointer char* (leveldb_errptr) "ffi_free_leveldb_errptr"))
+  (pointer leveldb_string (leveldb_errptr) "ffi_free_leveldb_errptr"))
 (c-define-type leveldb_slice_t "leveldb_slice_t")
 (c-define-type leveldb_slice_t*
   (pointer leveldb_slice_t (leveldb_slice_t*) "ffi_free_leveldb_slice"))
@@ -182,7 +174,7 @@ END-C
 
 ;; Environment
 (define-c-lambda leveldb_create_default_env () leveldb_env_t*)
-(define-c-lambda leveldb_env_get_test_directory (leveldb_env_t*) char*)
+(define-c-lambda leveldb_env_get_test_directory (leveldb_env_t*) leveldb_string)
 (define-c-lambda leveldb_options_set_env (leveldb_options_t* leveldb_env_t*) void)
 
 (define-c-lambda leveldb_readoptions_create () leveldb_readoptions_t*)
@@ -193,10 +185,15 @@ END-C
 (define-c-lambda leveldb_writeoptions_create () leveldb_writeoptions_t*)
 (define-c-lambda leveldb_writeoptions_set_sync (leveldb_writeoptions_t* int) void)
 
-(define-c-lambda leveldb_create_snapshot (leveldb_t*) leveldb_snapshot_t*)
+;; Gambit stores foreign addresses in void*. LevelDB consumes this handle as const.
+(define-c-lambda leveldb_create_snapshot (leveldb_t*) leveldb_snapshot_t*
+  "___return ((void*)leveldb_create_snapshot (___arg1));")
 (define-c-lambda leveldb_release_snapshot (leveldb_t* leveldb_snapshot_t*) void)
 
-(define-c-lambda leveldb_property_value (leveldb_t* char-string) char*)
+(define-c-lambda leveldb_property_value (leveldb_t* char-string) leveldb_string)
+
+(define-c-lambda owned-string->string (leveldb_string) UTF-8-string
+  "___return (___arg1);")
 
 (define-c-lambda make_errptr () leveldb_errptr
   "ffi_leveldb_make_errptr")
@@ -210,14 +207,11 @@ END-C
   "ffi_leveldb_slice_bytes")
 
 (c-declare #<<END-C
-#ifndef ___HAVE_FFI_FREE
-#define ___HAVE_FFI_FREE
-___SCMOBJ ffi_free (void *ptr)
+___SCMOBJ ffi_free_leveldb_string (void *ptr)
 {
- free (ptr);
+ leveldb_free (ptr);
  return ___FIX (___NO_ERR);
 }
-#endif
 
 ___SCMOBJ ffi_free_leveldb_errptr (void *ptr)
 {
@@ -231,7 +225,7 @@ ___SCMOBJ ffi_free_leveldb_slice (void *ptr)
  leveldb_slice_t* slice = (leveldb_slice_t*)ptr;
  if (slice->own)
  {
-  free (slice->data);
+  leveldb_free (slice->data);
  }
  free (ptr);
  return ___FIX (___NO_ERR);
@@ -292,7 +286,7 @@ leveldb_slice_t* ffi_leveldb_get (leveldb_t* db, leveldb_readoptions_t* opts, __
  if (val)
  {
   leveldb_slice_t* res = malloc (sizeof (leveldb_slice_t));
-  if (!res) { free (val); return NULL; }
+  if (!res) { leveldb_free (val); return NULL; }
   res->data = val;
   res->len = len;
   res->own = 1;
@@ -376,7 +370,7 @@ void ffi_leveldb_errptr_clear (char** errptr)
 {
  if (*errptr)
  {
-  free (*errptr);
+  leveldb_free (*errptr);
   *errptr = 0;
  }
  }

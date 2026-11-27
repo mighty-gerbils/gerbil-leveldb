@@ -5,6 +5,7 @@ package: clan/db
 
 (export #t)
 (extern
+  owned-string->string
   leveldb_open
   leveldb_close
 

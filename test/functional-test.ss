@@ -4,9 +4,7 @@
 ;;; This test creates a real database and exercises all features.
 
 (import :std/format
-        :std/os/temporaries
-        :std/sugar
-        :std/values
+        :std/io/tempfile
         :std/iter
         :clan/db/leveldb)
 
@@ -39,7 +37,7 @@
   (def (check-equal name actual expected)
     (if (equal? actual expected)
       (pass name)
-      (fail name (format "expected ~a, got ~a" expected actual))))
+      (fail name (format "expected %a, got %a" expected actual))))
   
   (def db #f)
   (def repair-path #f)
@@ -171,7 +169,7 @@
     ;; === Test 10: in-leveldb iteration ===
     (displayln "--- in-leveldb iteration ---")
     (def iter-keys '())
-    (for ((values k v) (in-leveldb db))
+    (for ((cons k v) (in-leveldb db))
       (set! iter-keys (cons (bytes->string k) iter-keys)))
     (check "in-leveldb iterates" (> (length iter-keys) 0))
     (displayln "  Keys via in-leveldb: " (length iter-keys))
@@ -268,5 +266,3 @@
     (begin
       (displayln "Some tests FAILED!")
       (exit 1))))
-
-(apply main (cdr (command-line)))
